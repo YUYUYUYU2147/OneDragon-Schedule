@@ -96,7 +96,7 @@ if not getattr(sys, 'frozen', False):
     from ctypes.wintypes import DWORD, HANDLE, RECT, SHORT, UINT, WCHAR, WORD
     from cv2.typing import MatLike
     from dataclasses import asdict, dataclass, field, fields
-    from datetime import datetime, timedelta
+    from datetime import datetime, time, timedelta
     from email.header import Header
     from email.mime.image import MIMEImage
     from email.mime.multipart import MIMEMultipart
