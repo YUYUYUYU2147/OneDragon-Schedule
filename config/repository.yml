@@ -1,5 +1,5 @@
 repositories:
-  primary: github
+  primary: fork
   primary_branch: main
   branches:
     main:
@@ -10,6 +10,10 @@ repositories:
       desc: 提前体验新功能，自动匹配当前启动器
       integrated_branch: test-integrated
   options:
+    fork:
+      label: OneDragon-Schedule（本仓库）
+      url: "https://github.com/YUYUYUYU2147/OneDragon-Schedule.git"
+      use_proxy: true
     github:
       label: GitHub
       url: "https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon.git"
