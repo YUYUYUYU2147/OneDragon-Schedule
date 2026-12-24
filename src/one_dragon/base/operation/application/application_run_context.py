@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -99,6 +100,8 @@ class ApplicationRunContext:
         self._executor = ThreadPoolExecutor(
             thread_name_prefix="one_dragon_app_run_context", max_workers=1
         )
+        self._run_lock = threading.RLock()
+        """串行化「空闲判定 + 提交」：定时调度与 GUI 同时请求启动时只有一方成功"""
         self.event_bus: ContextEventBus = ContextEventBus()
         self.default_group_apps: list[str] = []  # 默认进入一条龙列表的应用ID列表
         self.standalone_apps: list[str] = []  # 允许在通用应用列表中选择的应用ID列表
@@ -571,16 +574,26 @@ class ApplicationRunContext:
         Returns:
             bool: 是否成功提交到线程池（不关心运行结果）
         """
-        if not self.is_context_stop:
-            return False
+        return self.submit_application(app_id, instance_idx, group_id, init_timeout)
 
-        if not self.is_app_registered(app_id):
-            return False
+    def submit_application(
+        self,
+        app_id: str,
+        instance_idx: int,
+        group_id: str,
+        init_timeout: int = 60,
+    ) -> bool:
+        """在线程池中启动应用；只在上下文空闲且应用已注册时接受。
 
-        future = self._executor.submit(self.run_application, app_id, instance_idx, group_id, init_timeout)
-        future.add_done_callback(thread_utils.handle_future_result)
-
-        return True
+        与 `run_application_async` 的差别：返回是否成功提交（空闲 / 已注册），
+        且把接收判断和提交放在运行上下文锁内，避免定时调度与 GUI 同时抢跑道。
+        """
+        with self._run_lock:
+            if not self.is_context_stop or not self.is_app_registered(app_id):
+                return False
+            future = self._executor.submit(self.run_application, app_id, instance_idx, group_id, init_timeout)
+            future.add_done_callback(thread_utils.handle_future_result)
+            return True
 
     def check_and_update_all_run_record(self, instance_idx: int) -> None:
         """

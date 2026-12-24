@@ -1,4 +1,7 @@
+import contextlib
 import sys
+import threading
+import time
 
 from one_dragon.base.operation.application import application_const
 from one_dragon.base.operation.one_dragon_context import OneDragonContext
@@ -91,8 +94,51 @@ class ApplicationLauncher(LauncherBase):
         finally:
             self.ctx.after_app_shutdown()
 
+    def _warn_schedule_ignored(self, args) -> None:
+        """调度模式下 -c / -s / --hibernate / --sleep / -i 由计划字段接管，忽略并提示。"""
+        ignored = []
+        if getattr(args, 'close_game', False):
+            ignored.append('-c/--close-game')
+        if getattr(args, 'shutdown', None) is not None:
+            ignored.append('-s/--shutdown')
+        if getattr(args, 'hibernate', False):
+            ignored.append('--hibernate')
+        if getattr(args, 'sleep', False):
+            ignored.append('--sleep')
+        if getattr(args, 'instance', None):
+            ignored.append('-i/--instance')
+        if ignored:
+            log.info('调度模式下忽略一次性参数 %s（结束动作与账号由每条定时计划的 post_action / account 决定）', ', '.join(ignored))
+
+    def run_schedule(self, args) -> None:
+        """定时调度模式：常驻后台，按 config/schedule.yml 的计划到点触发。"""
+        try:
+            self._warn_schedule_ignored(args)
+            if args.schedule_run:
+                self._run_schedule_once(args.schedule_run)
+                return
+            self.ctx.schedule_service.start()
+            log.info('定时调度模式已启动，等待到点触发（Ctrl+C 退出）')
+            stop_event = threading.Event()
+            with contextlib.suppress(KeyboardInterrupt):
+                while not stop_event.wait(60.0):
+                    pass
+        finally:
+            self.ctx.after_app_shutdown()
+
+    def _run_schedule_once(self, plan_id: str) -> None:
+        service = self.ctx.schedule_service
+        run = service.run_plan_now(plan_id)
+        if run is None:
+            return
+        while not service.is_run_settled(run):
+            time.sleep(1.0)
+
     def main(self, args) -> None:
         """执行主要逻辑"""
         self.init_context()
         self.process_arguments(args)
-        self.run_application(args)
+        if getattr(args, 'schedule', False) or getattr(args, 'schedule_run', None):
+            self.run_schedule(args)
+        else:
+            self.run_application(args)

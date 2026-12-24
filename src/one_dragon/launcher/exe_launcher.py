@@ -38,6 +38,10 @@ class ExeLauncher(LauncherBase):
             launch_args.append("--hibernate")
         if args.sleep:
             launch_args.append("--sleep")
+        if args.schedule:
+            launch_args.append("--schedule")
+        if args.schedule_run:
+            launch_args.extend(["--schedule-run", args.schedule_run])
 
         return launch_args
 
@@ -54,6 +58,7 @@ class ExeLauncher(LauncherBase):
         if args.version:
             self.show_version()
 
+        schedule_only = args.schedule or args.schedule_run
         if not args.onedragon and (args.close_game or args.shutdown or args.hibernate or args.sleep or args.instance):
             print("错误：参数 --close-game, --shutdown, --hibernate, --sleep, --instance 只能在指定 --onedragon 时使用")
             sys.exit(1)
@@ -62,7 +67,7 @@ class ExeLauncher(LauncherBase):
             pyuac.runAsAdmin(sys.argv, wait=False)
             sys.exit(0)
         else:
-            if args.onedragon:
+            if args.onedragon or schedule_only:
                 launch_args = self.build_launch_args(args)
                 self.run_onedragon_mode(launch_args)
             else:

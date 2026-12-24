@@ -29,6 +29,17 @@ class LauncherBase:
         power_group.add_argument("--hibernate", action="store_true", help="运行后休眠电脑")
         power_group.add_argument("--sleep", action="store_true", help="运行后让电脑进入睡眠状态")
         parser.add_argument("-i", "--instance", type=str, help="指定运行的账号实例，多个用英文逗号分隔，如：1,2")
+        parser.add_argument(
+            "--schedule",
+            action="store_true",
+            help="定时调度模式：常驻后台，按定时计划到点运行；与 -o 同时给出时仍按 -o 立即运行后退出",
+        )
+        parser.add_argument(
+            "--schedule-run",
+            type=str,
+            metavar="PLAN_ID",
+            help="立即执行指定的定时计划（含链式后续）后退出，用于调试或外部触发",
+        )
 
     def run(self) -> None:
         """运行启动器"""

@@ -9,6 +9,7 @@ from pynput import keyboard
 
 from one_dragon.base.config.basic_model_config import BasicModelConfig
 from one_dragon.base.config.custom_config import UILanguageEnum
+from one_dragon.base.config.schedule_config import ScheduleConfig
 from one_dragon.base.controller.controller_base import ControllerBase
 from one_dragon.base.controller.pc_button.pc_button_listener import PcButtonListener
 from one_dragon.base.debug.debug_trace_bus import DebugTraceBus
@@ -44,6 +45,7 @@ from one_dragon.base.operation.one_dragon_env_context import (
     ONE_DRAGON_CONTEXT_EXECUTOR,
     OneDragonEnvContext,
 )
+from one_dragon.base.operation.schedule.schedule_service import ScheduleService
 from one_dragon.base.push.push_service import PushService
 from one_dragon.base.screen.screen_loader import ScreenContext
 from one_dragon.base.screen.template_loader import TemplateLoader
@@ -123,6 +125,72 @@ class OneDragonContext(ContextEventBus, OneDragonEnvContext):
         self.ready_for_application: bool = False  # 初始化完成 可以运行应用了
 
     #------------------- 需要懒加载的都使用 @cached_property -------------------#
+
+    @cached_property
+    def schedule_config(self) -> ScheduleConfig:
+        """定时计划配置。"""
+        return ScheduleConfig()
+
+    @cached_property
+    def schedule_service(self) -> ScheduleService:
+        """定时计划调度服务；所有真实动作在此接入上下文。"""
+        service = ScheduleService(
+            plans_provider=lambda: (
+                self.schedule_config.plans,
+                self.schedule_config.on_conflict,
+                self.schedule_config.chain_continue,
+            ),
+            start_application=self._schedule_start_application,
+            stop_current=self._schedule_stop_current,
+            ctx_is_running=lambda: not self.run_context.is_context_stop,
+            apply_post_action=self._schedule_apply_post_action,
+            apply_account=self._schedule_apply_account,
+            restore_account=self._schedule_restore_account,
+        )
+        self.run_context.event_bus.listen_event(
+            ApplicationRunContextStateEventEnum.FINISHED,
+            self._schedule_on_run_finished,
+        )
+        return service
+
+    def _schedule_start_application(self, current: dict, next_chain: list[dict]) -> bool:
+        """按计划当前项启动应用：提交到运行上下文线程池（空闲才接受）。"""
+        app_id = current.get('app_id') or 'one_dragon'
+        instance_idx = self.current_instance_idx
+        return self.run_context.submit_application(app_id, instance_idx, 'one_dragon')
+
+    def _schedule_stop_current(self) -> None:
+        self.run_context.stop_running()
+
+    def _schedule_on_run_finished(self, event) -> None:
+        result = getattr(event.data, 'finish_reason', None)
+        self.schedule_service.notify_run_finished(str(result) if result is not None else None)
+
+    def _schedule_apply_account(self, instance_idx: int) -> None:
+        self.one_dragon_config.set_temp_instance_indices([instance_idx])
+
+    def _schedule_restore_account(self) -> None:
+        self.one_dragon_config.clear_temp_instance_indices()
+
+    def _schedule_apply_post_action(self, action: str, plan_name: str) -> None:
+        from one_dragon.base.config.one_dragon_config import AfterDoneOpEnum
+        from one_dragon.base.operation.one_dragon_finalizer import (
+            AfterDoneRequest,
+            execute_after_done,
+        )
+
+        if action == AfterDoneOpEnum.CLOSE_GAME.value.value:
+            request = AfterDoneRequest(close_game=True)
+        elif action == AfterDoneOpEnum.SHUTDOWN.value.value:
+            request = AfterDoneRequest(shutdown_seconds=60)
+        elif action == AfterDoneOpEnum.HIBERNATE.value.value:
+            request = AfterDoneRequest(hibernate=True)
+        elif action == AfterDoneOpEnum.SLEEP.value.value:
+            request = AfterDoneRequest(sleep=True)
+        else:
+            return
+        log.info('定时计划 %s 结束后执行：%s', plan_name, action)
+        execute_after_done(self, self.run_context.last_run_result, request)
 
     #------------------- 以下是 应用工厂相关 -------------------#
 
@@ -465,6 +533,9 @@ class OneDragonContext(ContextEventBus, OneDragonEnvContext):
 
             self.push_service.init_push_channels()
 
+            if self.schedule_config.auto_start:
+                self.schedule_service.start()
+
             # 只有在配置了 ghproxy 代理时才更新代理地址
             if self.env_config.is_gh_proxy:
                 self.gh_proxy_service.update_proxy_url()
@@ -706,6 +777,8 @@ class OneDragonContext(ContextEventBus, OneDragonEnvContext):
         @return:
         """
         self._stop_btn_listener()
+        if 'schedule_service' in self.__dict__:
+            self.__dict__['schedule_service'].stop()
         if self.controller is not None:
             self.controller.cleanup_after_app_shutdown()
         self.one_dragon_config.clear_temp_instance_indices()
