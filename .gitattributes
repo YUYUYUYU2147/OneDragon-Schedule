@@ -1,0 +1,3 @@
+
+# CI 写入的版本号文件由构建步骤直接覆盖，不使用任何文本换行转换
+src/one_dragon/version.py -text
