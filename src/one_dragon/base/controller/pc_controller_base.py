@@ -4,8 +4,10 @@ import contextlib
 import ctypes
 import time
 from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
+import psutil
 import pyautogui
 import win32api
 import win32con
@@ -153,14 +155,70 @@ class PcControllerBase(ControllerBase):
         return self.game_win.is_win_valid
 
     def close_game(self) -> None:
+        """关闭游戏。
+
+        先给游戏窗口发关闭消息（WM_CLOSE）让游戏自己走正常退出流程；
+        窗口找不到（自定义标题/句柄失效）或消息未生效（游戏停在退出确认界面、退到登录界面等）
+        时，按游戏进程名兜底结束进程，避免“运行完了还停在游戏界面”。
+        """
         win = self.game_win.get_win()
-        if win is None:
-            return
+        if win is not None:
+            try:
+                win.close()
+                log.info('已向游戏窗口发送关闭消息')
+                time.sleep(2)
+                if not self.is_game_window_ready:
+                    log.info('游戏窗口已关闭')
+                    return
+            except Exception:
+                log.error('关闭游戏窗口失败，尝试结束游戏进程', exc_info=True)
+        else:
+            log.warning('未找到游戏窗口，尝试按进程名结束游戏')
+
+        self._terminate_game_process()
+
+    def _game_process_names(self) -> tuple[str, ...]:
+        """可能正在运行的游戏进程名：配置的游戏路径 + 项目默认可执行文件名。"""
+        names: list[str] = []
         try:
-            win.close()
-            log.info('关闭游戏成功')
+            game_path = getattr(self, 'game_path', None)
+            if game_path:
+                name = Path(str(game_path)).name
+                if name:
+                    names.append(name)
         except Exception:
-            log.error('关闭游戏失败', exc_info=True)
+            pass
+        try:
+            from one_dragon.base.config.yaml_config import YamlConfig
+
+            config = YamlConfig('project')
+            name = config.get('game_executable_name', '')
+            if isinstance(name, str) and name:
+                names.append(name)
+        except Exception:
+            pass
+        if not names:
+            names.append('ZenlessZoneZero.exe')
+        return tuple(dict.fromkeys(names))
+
+    def _terminate_game_process(self) -> None:
+        """按游戏进程名结束进程（窗口关闭消息未生效时的兜底）。"""
+        names = {name.lower() for name in self._game_process_names()}
+        killed = 0
+        for proc in psutil.process_iter(['name']):
+            try:
+                if (proc.info.get('name') or '').lower() not in names:
+                    continue
+                proc.kill()
+                killed += 1
+            except psutil.NoSuchProcess:
+                continue
+            except Exception:
+                log.warning('结束游戏进程失败: pid=%s', proc.pid, exc_info=True)
+        if killed:
+            log.info('已结束游戏进程：%d 个', killed)
+        else:
+            log.warning('未找到正在运行的游戏进程：%s', ', '.join(self._game_process_names()))
 
     def get_screenshot(self, independent: bool = False) -> MatLike | None:
         if self.is_game_window_ready:

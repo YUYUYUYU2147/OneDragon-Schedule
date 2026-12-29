@@ -90,3 +90,11 @@ config/
 
 - 按顺序执行应用
 - 完成后推送消息
+
+## 收尾动作（关闭游戏 / 关机 / 休眠 / 睡眠）
+
+`execute_after_done()` 只在本次运行终态为 `COMPLETED` 或 `FAILED` 时执行动作；`STOPPED`（用户停止）与 `NOT_STARTED`（未启动成功）不执行。
+
+`close_game()` 先给游戏窗口发关闭消息（`WM_CLOSE`，2 秒宽限后窗口仍在则视为未生效），窗口不存在或消息未生效时按游戏进程名结束进程（进程名取配置的游戏路径文件名，回退 `config/project.yml` 的 `game_executable_name`）。这条兜底用于游戏停在退出确认界面、退到登录界面或窗口句柄失效的场景。
+
+`--schedule-run PLAN_ID` 是一次性执行：若计划的 `post_action` 为 `none`，命令行显式传入的 `-c` / `-s` / `--hibernate` / `--sleep` 在运行结束后照常执行；若计划自己有 `post_action`，以计划为准，避免同一次运行执行两次收尾动作。常驻的 `--schedule` 模式不执行命令行一次性收尾参数（由每条计划的 `post_action` 决定）。

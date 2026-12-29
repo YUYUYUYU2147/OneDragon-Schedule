@@ -115,7 +115,7 @@ class ApplicationLauncher(LauncherBase):
         try:
             self._warn_schedule_ignored(args)
             if args.schedule_run:
-                self._run_schedule_once(args.schedule_run)
+                self._run_schedule_once(args.schedule_run, args)
                 return
             self.ctx.schedule_service.start()
             log.info('定时调度模式已启动，等待到点触发（Ctrl+C 退出）')
@@ -126,13 +126,35 @@ class ApplicationLauncher(LauncherBase):
         finally:
             self.ctx.after_app_shutdown()
 
-    def _run_schedule_once(self, plan_id: str) -> None:
+    def _run_schedule_once(self, plan_id: str, args) -> None:
         service = self.ctx.schedule_service
         run = service.run_plan_now(plan_id)
         if run is None:
             return
         while not service.is_run_settled(run):
             time.sleep(1.0)
+        # --schedule-run 是一次性执行：显式 -c / -s / --hibernate / --sleep 与普通一条龙收尾一致。
+        # 计划的 post_action 已由调度服务在运行结束时执行过，这里再执行会重复，所以只在
+        # 没有计划 post_action 的情况下补做显式收尾动作。
+        plan_post_action = (run.plan or {}).get('post_action') or 'none'
+        explicit = bool(getattr(args, 'close_game', False)
+                        or getattr(args, 'shutdown', None) is not None
+                        or getattr(args, 'hibernate', False)
+                        or getattr(args, 'sleep', False))
+        if explicit and str(plan_post_action).strip().lower() in ('', 'none'):
+            self._run_after_done(args)
+
+    def _run_after_done(self, args) -> None:
+        execute_after_done(
+            self.ctx,
+            self.ctx.run_context.last_run_result,
+            AfterDoneRequest(
+                close_game=getattr(args, 'close_game', False),
+                shutdown_seconds=getattr(args, 'shutdown', None),
+                hibernate=getattr(args, 'hibernate', False),
+                sleep=getattr(args, 'sleep', False),
+            ),
+        )
 
     def main(self, args) -> None:
         """执行主要逻辑"""
