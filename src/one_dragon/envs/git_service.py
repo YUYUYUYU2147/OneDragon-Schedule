@@ -1231,37 +1231,49 @@ class GitService:
             first_source = True
             for repository, repository_url in self._get_repository_candidates():
                 repository_name = self._get_repository_item(repository).ui_text
+                # 首选源（用户指定或项目主仓库）失败时先重试，避免一次网络抖动就回退到上游源
+                attempts = 2 if first_source else 1
                 if first_source:
                     log.info(f'尝试代码源: {repository_name}')
                 else:
                     log.warning(f'首选代码源不可用，回退到代码源: {repository_name}')
-                first_source = False
                 if progress_callback is not None:
                     progress_callback(stage_start, f'尝试代码源: {repository_name}')
-                try:
-                    self._fetch_remote_once(
-                        repository_url,
-                        progress_callback,
-                        stage_start,
-                        stage_end,
-                        tag_name,
-                    )
+                fetched = False
+                for attempt in range(attempts):
+                    try:
+                        self._fetch_remote_once(
+                            repository_url,
+                            progress_callback,
+                            stage_start,
+                            stage_end,
+                            tag_name,
+                        )
+                        fetched = True
+                        break
+                    except _LocalGitMetadataError:
+                        local_repository_damaged = True
+                        log.error('本地 Git 元数据损坏，停止代码源回退', exc_info=True)
+                        break
+                    except Exception as error:
+                        if self._is_missing_object_error(error):
+                            local_repository_damaged = True
+                            log.error('导入远程对象时发现本地 Git 对象缺失，停止代码源回退', exc_info=True)
+                            break
+                        if attempt < attempts - 1:
+                            log.warning(f'代码源 {repository_name} 拉取失败，重试第 {attempt + 2} 次', exc_info=True)
+                            continue
+                        source_errors.append(
+                            f'{repository_name}: {self._format_source_error(error)}'
+                        )
+                        log.warning(f'代码源 {repository_name} 拉取失败，尝试下一个代码源', exc_info=True)
+                if local_repository_damaged:
+                    break
+                if fetched:
                     success = True
                     used_repository = repository
                     break
-                except _LocalGitMetadataError:
-                    local_repository_damaged = True
-                    log.error('本地 Git 元数据损坏，停止代码源回退', exc_info=True)
-                    break
-                except Exception as error:
-                    if self._is_missing_object_error(error):
-                        local_repository_damaged = True
-                        log.error('导入远程对象时发现本地 Git 对象缺失，停止代码源回退', exc_info=True)
-                        break
-                    source_errors.append(
-                        f'{repository_name}: {self._format_source_error(error)}'
-                    )
-                    log.warning(f'代码源 {repository_name} 拉取失败，尝试下一个代码源', exc_info=True)
+                first_source = False
         finally:
             restored = True if local_repository_damaged else self._restore_origin()
 
@@ -1281,10 +1293,21 @@ class GitService:
             return GitSyncStatus.REMOTE_UNAVAILABLE, message
 
         if used_repository is not None:
-            try:
-                self.env_config.last_repository_url = used_repository.url
-            except Exception:
-                log.warning('记录上次成功代码源失败', exc_info=True)
+            # 只有实际用的就是首选源时才记录为“上次成功源”。
+            # 回退到其它源（例如首选 fork 超时后回退上游）不记录，避免下次直接选走上游。
+            candidates = self._get_repository_candidates()
+            preferred = candidates[0][0] if candidates else None
+            if used_repository is preferred:
+                try:
+                    self.env_config.last_repository_url = used_repository.url
+                except Exception:
+                    log.warning('记录上次成功代码源失败', exc_info=True)
+            else:
+                log.warning(
+                    '实际使用代码源 %s 与首选 %s 不一致，不记录为上次成功源',
+                    used_repository.repository_id,
+                    preferred.repository_id if preferred else '无',
+                )
 
         used_repository_name = self._get_repository_item(used_repository).ui_text if used_repository else ''
         log.info(f'远程代码拉取成功，实际代码源: {used_repository_name}')
