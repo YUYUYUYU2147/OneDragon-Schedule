@@ -659,16 +659,23 @@ class GitService:
         return repository_url
 
     def _get_repository_candidates(self) -> list[tuple[RepositoryItem, str]]:
-        """按用户选择、上次成功源和 YAML 声明顺序生成候选列表。"""
+        """按用户选择、项目主仓库、上次成功源和 YAML 声明顺序生成候选列表。
+
+        顺序：用户明确选择的源 → 项目主仓库（repository.yml 的 primary）→ 上次成功源
+        → 其余源按 YAML 顺序。主仓库优先是为了避免自动模式沿用一次失败回退后记下的
+        `last_repository_url`（例如上次从上游成功、这次就永远走上游）。
+        """
         repository_url = self.env_config.repository_url
         preferred_repository = self._find_repository(repository_url)
         if preferred_repository is None and repository_url != RepoConfig.AUTO_REPOSITORY_VALUE:
             self.env_config.repository_url = RepoConfig.AUTO_REPOSITORY_VALUE
         if preferred_repository is None:
-            preferred_repository = self._find_repository(self.env_config.last_repository_url)
+            # 自动模式：主仓库优先，其次上次成功源
+            preferred_repository = self.repo_config.primary_repository
+        last_repository = self._find_repository(self.env_config.last_repository_url)
 
         candidates: list[tuple[RepositoryItem, str]] = []
-        for repository in [preferred_repository, *self.repo_config.repositories]:
+        for repository in [preferred_repository, last_repository, *self.repo_config.repositories]:
             if repository is None or any(candidate[0] is repository for candidate in candidates):
                 continue
             repository_url = self._get_repository_url(repository)
@@ -1221,9 +1228,14 @@ class GitService:
         source_errors: list[str] = []
 
         try:
+            first_source = True
             for repository, repository_url in self._get_repository_candidates():
                 repository_name = self._get_repository_item(repository).ui_text
-                log.info(f'尝试代码源: {repository_name}')
+                if first_source:
+                    log.info(f'尝试代码源: {repository_name}')
+                else:
+                    log.warning(f'首选代码源不可用，回退到代码源: {repository_name}')
+                first_source = False
                 if progress_callback is not None:
                     progress_callback(stage_start, f'尝试代码源: {repository_name}')
                 try:
